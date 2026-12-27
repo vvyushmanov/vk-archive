@@ -10,6 +10,11 @@
 
 Resume-safe: готовые транскрипты/промпты пропускаются. Запуск:
   python3 scripts/transcribe_voice.py --peer 123456789 --limit 15 [--order newest]
+  python3 scripts/transcribe_voice.py --all
+
+Движков два (VK_WHISPER_BACKEND, по умолчанию выбирается по системе):
+  mlx             macOS: внешний сервис через transcribe.sh
+  faster-whisper  Windows и Linux: модель внутри процесса, см. whisper_fw.py
 """
 import argparse
 import datetime as dt
@@ -49,6 +54,10 @@ MAX_ATTEMPTS = 3             # столько раз пробуем сбойны
 # видно, что чем сделано, и можно было прицельно перепрогнать старое.
 # Историю версий и границы по времени см. в docs/transcription-settings.md
 SETTINGS_VERSION = "v5-boilerplate-filter"
+
+MLX, FASTER_WHISPER = "mlx", "faster-whisper"
+BACKEND = os.environ.get(
+    "VK_WHISPER_BACKEND", MLX if sys.platform == "darwin" else FASTER_WHISPER)
 
 # --- защита машины от перегрева и исчерпания памяти -------------------------
 # whisper-large-v3-mlx держит буферы Metal в общей памяти и чистит их только
@@ -220,7 +229,8 @@ def ogg_duration(path: Path) -> float:
 
 def peer_names() -> dict:
     text = (RAW / "index-messages.html").read_bytes().decode("cp1251")
-    return dict(re.findall(r'href="(-?\d+)/messages0\.html"[^>]*>([^<]+)', text))
+    return {pid: html_mod.unescape(name) for pid, name in re.findall(
+        r'href="(-?\d+)/messages0\.html"[^>]*>([^<]+)', text)}
 
 
 def parse_page(path: Path) -> list:
@@ -481,6 +491,8 @@ def restart_service(reason: str) -> None:
 def memory_guard(force_reason: str = "") -> None:
     """Следит, чтобы сервис не съел машину. Ждёт, если памяти мало."""
     global _baseline_compressed
+    if BACKEND != MLX:          # сервиса нет, утекать нечему
+        return
     free, comp = free_mem_pct(), compressed_gb()
     if _baseline_compressed is None:
         _baseline_compressed = comp
@@ -513,6 +525,17 @@ def whisper_timeout(duration: float) -> int:
 def whisper(ogg: Path, prompt: str, name: str, duration: float) -> tuple:
     """(ok, info, wall_s). Время меряется только вокруг самого вызова."""
     t0 = time.monotonic()
+    if BACKEND == FASTER_WHISPER:
+        import whisper_fw                            # noqa: PLC0415
+        # Ловим только беду с самим файлом. RuntimeError (кончилась видеопамять,
+        # нет библиотек CUDA) роняет прогон: иначе он за минуту сжёг бы попытки
+        # у всех файлов подряд.
+        try:
+            text = whisper_fw.transcribe(ogg, prompt)
+        except (OSError, ValueError, IndexError) as e:
+            return False, f"{type(e).__name__}: {e}"[-300:], time.monotonic() - t0
+        (TRANS_DIR / f"{name}.txt").write_text(text, encoding="utf-8")
+        return True, text, time.monotonic() - t0
     r = subprocess.run(
         [TRANSCRIBE_SH, str(ogg), "--prompt", prompt, "--language", "ru",
          "--formats", "txt", "--output-dir", str(TRANS_DIR), "--name", name],
@@ -525,17 +548,54 @@ def whisper(ogg: Path, prompt: str, name: str, duration: float) -> tuple:
     return True, txt_file.read_text(encoding="utf-8").strip(), wall
 
 
+def settings_version() -> str:
+    if BACKEND == FASTER_WHISPER:
+        import whisper_fw                            # noqa: PLC0415
+        return whisper_fw.settings_version()
+    return SETTINGS_VERSION
+
+
+def voice_prompt(base: str, snips: list) -> str:
+    """Подсказка для одной записи. Нет общей части — нет и подсказки."""
+    if not base:
+        return ""
+    return (base + " Реплики рядом: " + " | ".join(snips))[:320]
+
+
+def downloaded_voice() -> dict:
+    """peer_id → скачанные голосовые из манифеста."""
+    by_peer = {}
+    with MANIFEST.open(encoding="utf-8") as f:
+        for line in f:
+            rec = json.loads(line)
+            if rec["kind"] != "voice":
+                continue
+            p = VOICE_DIR / (hashlib.sha1(rec["url"].encode()).hexdigest()[:16] + ".ogg")
+            if p.exists():
+                rec["local"] = p
+                by_peer.setdefault(rec["peer_id"], []).append(rec)
+    return by_peer
+
+
 def main() -> None:
+    # Консоль Windows по умолчанию не UTF-8 и падает на «✓» и эмодзи.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
-    ap.add_argument("--peer", required=True)
-    ap.add_argument("--limit", type=int, default=0, help="0 = все")
+    who = ap.add_mutually_exclusive_group(required=True)
+    who.add_argument("--peer")
+    who.add_argument("--all", action="store_true",
+                     help="все диалоги со скачанными голосовыми, крупные вперёд")
+    ap.add_argument("--limit", type=int, default=0, help="0 = все (на диалог)")
     ap.add_argument("--order", choices=["newest", "oldest"], default="newest")
     ap.add_argument("--model", default="sonnet",
                     help="модель для промптов батчей (sonnet | haiku)")
-    ap.add_argument("--prompt-mode", choices=["sonnet", "period"],
-                    default="sonnet",
-                    help="period = без LLM: готовый промпт периода + реплики рядом")
-    ap.add_argument("--sleep", type=float, default=3.0,
+    ap.add_argument("--prompt-mode", choices=["sonnet", "period", "none"],
+                    default="sonnet" if BACKEND == MLX else "none",
+                    help="sonnet = подсказку пишет облачная модель, ей уходят "
+                         "соседние сообщения; period = собирается на месте: промпт "
+                         "периода + реплики рядом; none = без подсказки")
+    ap.add_argument("--sleep", type=float, default=3.0 if BACKEND == MLX else 0.0,
                     help="пауза между файлами, с (снижает нагрев; 0 = без паузы)")
     ap.add_argument("--audio-budget", type=float, default=1800.0,
                     help="секунд аудио между профилактическими чистками памяти "
@@ -547,28 +607,40 @@ def main() -> None:
 
     for d in (CTX_DIR, BATCH_DIR, TRANS_DIR):
         d.mkdir(parents=True, exist_ok=True)
-    peer_name = peer_names().get(args.peer, args.peer)
+    if STOP_FLAG.exists():          # затерявшийся флаг с прошлого запуска
+        STOP_FLAG.unlink()
+    names = peer_names()
+    by_peer = downloaded_voice()
+    peers = (sorted(by_peer, key=lambda p: -len(by_peer[p])) if args.all
+             else [args.peer])
+    if BACKEND == FASTER_WHISPER and not args.dry_run:
+        import whisper_fw                            # noqa: PLC0415
+        whisper_fw.load()           # не загрузилась — падаем сразу, до файлов
+    done = fail = 0
+    for peer in peers:
+        ok, bad, stopped = run_peer(args, peer, names.get(peer, peer),
+                                    by_peer.get(peer, []))
+        done += ok
+        fail += bad
+        if stopped:
+            sys.exit(0)
+    if args.all:
+        print(f"всего по {len(peers)} диалогам: ok={done} fail={fail}", flush=True)
+    sys.exit(1 if fail else 0)
 
-    # голосовые этого диалога из манифеста
-    voice = []
-    with MANIFEST.open(encoding="utf-8") as f:
-        for line in f:
-            rec = json.loads(line)
-            if rec["kind"] == "voice" and rec["peer_id"] == args.peer:
-                p = VOICE_DIR / (hashlib.sha1(rec["url"].encode()).hexdigest()[:16] + ".ogg")
-                if p.exists():
-                    rec["local"] = p
-                    voice.append(rec)
+
+def run_peer(args, peer: str, peer_name: str, voice: list) -> tuple:
+    """Голосовые одного диалога. Возвращает (готово, сбоев, остановлен ли)."""
     voice.sort(key=lambda r: int(r["msg_id"]), reverse=(args.order == "newest"))
     todo = [r for r in voice
-            if not transcript_done(f'{args.peer}-{r["msg_id"]}')
-            and not attempts_exhausted(f'{args.peer}-{r["msg_id"]}')]
+            if not transcript_done(f'{peer}-{r["msg_id"]}')
+            and not attempts_exhausted(f'{peer}-{r["msg_id"]}')]
     if args.limit:
         todo = todo[:args.limit]
     print(f"диалог: {peer_name} | всего ГС скачано: {len(voice)} | в работу: {len(todo)}",
           flush=True)
     if not todo:
-        return
+        return 0, 0, False
 
     # страницы и позиции
     pages = {}
@@ -604,8 +676,8 @@ def main() -> None:
 
     # словарь снапшотится на весь прогон: стабильный префикс промпта → кэш-хиты;
     # новые термины пишутся в файл и подхватятся следующим запуском
-    vocab_snapshot = load_vocab(args.peer)
-    periods = load_periods(args.peer)
+    vocab_snapshot = load_vocab(peer)
+    periods = load_periods(peer)
     if periods:
         print(f"периоды из словаря: {sorted(periods)}", flush=True)
 
@@ -615,7 +687,7 @@ def main() -> None:
         lo = pos[recs[0]["msg_id"]][1] - CTX_SPAN
         hi = pos[recs[-1]["msg_id"]][1] + CTX_SPAN + 1
         context = render_context(msgs, lo, hi)
-        bkey = f'{args.peer}-{recs[0]["msg_id"]}-{recs[-1]["msg_id"]}'
+        bkey = f'{peer}-{recs[0]["msg_id"]}-{recs[-1]["msg_id"]}'
         batch_date = next(
             (msgs[pos[r["msg_id"]][1]]["date"] for r in recs
              if msgs[pos[r["msg_id"]][1]]["date"]), "?")
@@ -625,7 +697,9 @@ def main() -> None:
         for bi in range(len(batches)):
             _, recs, context, bkey, _ = batch_meta(bi)
             print(f"[dry] батч {bkey}: {len(recs)} ГС\n{context}\n", flush=True)
-        return
+        return 0, 0, False
+    if not batches:                 # ни одно сообщение не нашлось на страницах
+        return 0, 0, False
 
     def prepare(bi):
         """Промпт батча: с диска, от Sonnet или из периода. На шаг впереди whisper."""
@@ -634,12 +708,14 @@ def main() -> None:
         if bfile.exists():
             return json.loads(bfile.read_text(encoding="utf-8"))
         period = period_for(periods, batch_date)
-        if args.prompt_mode == "period":
+        if args.prompt_mode == "none":
+            prompt, new_terms, source = "", [], "none"
+        elif args.prompt_mode == "period":
             prompt, new_terms, source = fallback_prompt(peer_name, period), [], "period"
         else:
             prompt, new_terms, source = call_sonnet(
                 context, peer_name, batch_date, vocab_snapshot, period, args.model)
-        added = append_vocab(args.peer, new_terms, bkey, batch_date)
+        added = append_vocab(peer, new_terms, bkey, batch_date)
         batch = {"key": bkey, "page": page_file, "peer_name": peer_name,
                  "msg_ids": [r["msg_id"] for r in recs], "date": batch_date,
                  "context": context, "prompt": prompt, "prompt_source": source,
@@ -652,8 +728,6 @@ def main() -> None:
               f"+{len(added)} терминов в словарь): {batch['prompt']}", flush=True)
         return batch
 
-    if STOP_FLAG.exists():          # затерявшийся флаг с прошлого запуска
-        STOP_FLAG.unlink()
     done = fail = 0
     since_restart = 0
     stopped = False
@@ -668,7 +742,7 @@ def main() -> None:
         msgs = pages[page_file]
 
         for rec in recs:
-            name = f'{args.peer}-{rec["msg_id"]}'
+            name = f'{peer}-{rec["msg_id"]}'
             if transcript_done(name) or attempts_exhausted(name):
                 continue
             check_flags()
@@ -676,7 +750,7 @@ def main() -> None:
             snips = [s for s in (clean_snippet(m["text"][:60])
                                  for m in msgs[max(0, idx - 2):idx + 3]
                                  if m["text"]) if len(s) > 3][:3]
-            wprompt = (batch["prompt"] + " Реплики рядом: " + " | ".join(snips))[:320]
+            wprompt = voice_prompt(batch["prompt"], snips)
             ctx_rec = {"msg_id": rec["msg_id"], "page": page_file, "idx": idx,
                        "date": msgs[idx]["date"], "sender": msgs[idx]["sender"],
                        "whisper_prompt": wprompt}
@@ -704,7 +778,7 @@ def main() -> None:
                     "wall_s": round(wall, 1), "ok": ok,
                     "attempts": prior_attempts(name) + 1,
                     "max_repeat": rep, "suspect": ok and is_suspect(info),
-                    "settings": SETTINGS_VERSION,
+                    "settings": settings_version(),
                     "batch": batch["key"], "error": None if ok else info}
             (TRANS_DIR / f"{name}.meta.json").write_text(
                 json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -730,7 +804,7 @@ def main() -> None:
     prefetch.shutdown(wait=False)
     print(f"итого: ok={done} fail={fail}"
           + (" (остановлено досрочно)" if stopped else ""), flush=True)
-    sys.exit(1 if (fail and not stopped) else 0)
+    return done, fail, stopped
 
 
 if __name__ == "__main__":

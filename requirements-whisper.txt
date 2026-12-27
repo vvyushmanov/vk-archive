@@ -1,0 +1,15 @@
+# Транскрипция голосовых на Windows и Linux (scripts/whisper_fw.py).
+# На Apple Silicon не нужна: там по умолчанию работает сервис на MLX.
+#
+# Модель large-v3 (~3 ГБ) скачается в кэш Hugging Face при первом запуске.
+# Видеокарта NVIDIA необязательна, но на процессоре прогон в разы дольше.
+# CUDA целиком ставить не надо: нужные библиотеки приходят пакетами nvidia-*.
+
+-r requirements.txt
+
+faster-whisper>=1.1,<2
+# В новых PyAV убрали аргумент metadata_errors, и faster-whisper 1.2.1 падает на
+# первом же файле (проверено на av 19.1.0; 16.1.0 работает).
+av<17
+nvidia-cublas-cu12; sys_platform != "darwin"
+nvidia-cudnn-cu12>=9,<10; sys_platform != "darwin"

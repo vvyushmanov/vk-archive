@@ -217,6 +217,14 @@ def stage_messages(conn) -> None:
             print(f"  {n}/{len(dirs)} диалогов", flush=True)
 
 
+def batch_peer(key: str) -> int:
+    """peer_id из ключа батча «<peer>-<первое>-<последнее>».
+
+    С конца, а не с начала: у сообществ peer_id отрицательный, и split("-")[0]
+    давал на них пустую строку."""
+    return int(key.rsplit("-", 2)[0])
+
+
 def stage_transcription(conn) -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from transcribe_voice import load_periods  # noqa: PLC0415 — нужен не всем стадиям
@@ -225,7 +233,7 @@ def stage_transcription(conn) -> None:
         n_b = 0
         for bf in sorted((TRANS / "batches").glob("batch-*.json")):
             b = json.loads(bf.read_text(encoding="utf-8"))
-            peer = int(b["key"].split("-")[0])
+            peer = batch_peer(b["key"])
             cur.execute("""
                 INSERT INTO prompt_batches (key, peer_id, batch_date, context,
                     prompt, prompt_source, new_terms)

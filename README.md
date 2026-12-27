@@ -33,9 +33,11 @@ PostgreSQL с гибридным поиском: полнотекстовым, �
 > ваш собственный экспорт и ваши собственные вложения.
 
 Нужны Python 3.12, Docker (под базу) и [Ollama](https://ollama.com)
-для эмбеддингов. Зависимости разнесены по трём файлам, чтобы не тянуть
+для эмбеддингов. Зависимости разнесены по файлам, чтобы не тянуть
 лишнее: [requirements.txt](requirements.txt) — база,
 [requirements-macos.txt](requirements-macos.txt) — анализ фотографий,
+[requirements-whisper.txt](requirements-whisper.txt) — транскрипция
+голосовых на Windows и Linux,
 [requirements-rerank.txt](requirements-rerank.txt) — пересортировка выдачи.
 
 **Две фазы работают не везде и требуют внешнего.** Импорт, чанки,
@@ -43,8 +45,10 @@ PostgreSQL с гибридным поиском: полнотекстовым, �
 
 - **анализ фотографий** — только macOS: OCR, сцена и лица считаются
   системным фреймворком Vision;
-- **транскрипция голосовых** — только Apple Silicon, и вдобавок нужен
-  сервис whisper на MLX, которого в этом репозитории нет. Скрипты ждут
+- **транскрипция голосовых** — на Windows и Linux работает из коробки через
+  faster-whisper (`requirements-whisper.txt`), быстрее всего на видеокарте
+  NVIDIA. На Apple Silicon нужен сервис whisper на MLX, которого в этом
+  репозитории нет. Там скрипты ждут
   обёртку, принимающую `.ogg` и кладущую рядом `.txt`; путь к ней
   задаётся переменной `VK_TRANSCRIBE_SH` (по умолчанию
   `~/.claude/scripts/transcribe.sh`), ярлык launchd-сервиса —
@@ -131,6 +135,13 @@ python3 scripts/download_media.py --kind voice
 nohup .venv/bin/python scripts/run_queue.py &       # прогон с контролем качества
 python3 scripts/find_bad_transcripts.py             # разбор подозрительных
 
+# то же на Windows и Linux: без очереди и сторожа, одним процессом.
+# Повторный запуск продолжает с места остановки. Подсказка для whisper здесь
+# выключена: переписка никуда не уходит, и речь не теряется (docs/transcription-settings.md)
+.venv/bin/pip install -r requirements-whisper.txt
+.venv/bin/python scripts/transcribe_voice.py --all
+.venv/bin/python scripts/db_import.py transcription   # расшифровки → БД
+
 # один диалог мимо очереди
 nohup python3 scripts/watchdog_transcribe.py --peer <peer_id> &
 
@@ -204,6 +215,7 @@ vk-archive/
 │   ├── analyze_participation.py   # разметка диалогов по участию (useless)
 │   ├── db_import.py               # архив → PostgreSQL (идемпотентно)
 │   ├── transcribe_voice.py        # транскрипция ГС: промпты Sonnet + whisper
+│   ├── whisper_fw.py              # движок faster-whisper для Windows и Linux
 │   ├── watchdog_transcribe.py     # сторож прогона: рестарт, память, синк БД
 │   ├── build_queue.py             # отбор диалогов в очередь транскрипции
 │   ├── run_queue.py               # прогон очереди + контроль качества
