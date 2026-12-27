@@ -26,7 +26,7 @@ def message(mid: int, *attachments: str, sender: str = "Вы", text: str = "") -
     (2000001000, "chat"),          # тысячная беседа: на «2000000» не начинается
     (20000001, "user"),            # пользователь: на «2000000» начинается
     (123456789, "user"),
-    (-160655342, "community"),
+    (-123456789, "community"),
 ])
 def test_dialog_kind(peer_id, kind):
     assert analyze_participation.dialog_kind(peer_id) == kind
