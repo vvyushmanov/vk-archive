@@ -178,7 +178,9 @@ nohup caffeinate -i .venv/bin/python -u scripts/analyze_photos.py \
 # замер: --source messages = корпус без фото, --photo-cases = ответ только на фото
 .venv/bin/python scripts/eval_search.py --photo-cases
 
-.venv/bin/python scripts/search.py "билеты" --mode fts         # сравнить режимы
+.venv/bin/python scripts/search.py "ссора" "обиделся" --by year --top 3  # за каждый год
+.venv/bin/python scripts/search.py "мечтаю" --own              # только свои реплики
+.venv/bin/python scripts/search.py "билеты" --no-vector        # только по словам
 .venv/bin/python scripts/eval_search.py --verbose              # замер качества
 
 # пересортировка кросс-энкодером: точнее (MRR 0.402 → 0.592), но +4 с на запрос
@@ -226,6 +228,7 @@ vk-archive/
 │   ├── rerank.py                  # пересортировка выдачи кросс-энкодером
 │   ├── analyze_photos.py          # фото → OCR + сцена + лица (macOS Vision) → БД
 │   ├── build_photo_chunks.py      # текст с фотографий → чанки для поиска
+│   ├── vector_guard.py            # хук Claude Code: не искать в обход вектора
 │   ├── eval_search.py             # замер качества поиска на контрольных запросах
 │   ├── find_bad_transcripts.py    # контроль качества расшифровок
 │   ├── label_settings.py          # версии настроек транскрипции

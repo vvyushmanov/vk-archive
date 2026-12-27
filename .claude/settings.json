@@ -1,0 +1,51 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && for p in .venv/bin/python .venv/Scripts/python.exe python python3; do command -v \"$p\" >/dev/null 2>&1 && exec \"$p\" -I scripts/vector_guard.py; done; echo 'vector_guard: Python не найден' >&2; exit 1",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Grep|mcp__terminal__run_in_terminal",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && for p in .venv/bin/python .venv/Scripts/python.exe python python3; do command -v \"$p\" >/dev/null 2>&1 && exec \"$p\" -I scripts/vector_guard.py; done; echo 'vector_guard: Python не найден' >&2; exit 1",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && for p in .venv/bin/python .venv/Scripts/python.exe python python3; do command -v \"$p\" >/dev/null 2>&1 && exec \"$p\" -I scripts/vector_guard.py; done; echo 'vector_guard: Python не найден' >&2; exit 1",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && for p in .venv/bin/python .venv/Scripts/python.exe python python3; do command -v \"$p\" >/dev/null 2>&1 && exec \"$p\" -I scripts/vector_guard.py; done; echo 'vector_guard: Python не найден' >&2; exit 1",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

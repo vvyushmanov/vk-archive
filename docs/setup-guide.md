@@ -287,7 +287,7 @@ export VK_OWN_NICKNAMES="аня,анют"
 **Проверить.** Поиск по словам уже работает, Ollama для него не нужна:
 
 ```bash
-.venv/bin/python scripts/search.py "день рождения" --mode fts
+.venv/bin/python scripts/search.py "день рождения" --no-vector
 ```
 
 Если расшифровывали голосовые, найдите фразу, которая точно была только в голосовом.
@@ -334,9 +334,19 @@ docker exec vk-archive-db psql -U vk -d vk_archive -Atc "SELECT count(*) FILTER 
 ```bash
 .venv/bin/python scripts/search.py "переезд в другой город"
 .venv/bin/python scripts/search.py "поиск работы" --from 2014 --to 2016
-.venv/bin/python scripts/search.py "билеты" --mode fts            # только по словам
+.venv/bin/python scripts/search.py "ссора" "обиделся" --by year --top 3   # лучшее за каждый год
+.venv/bin/python scripts/search.py "мечтаю" --own                # только свои реплики
+.venv/bin/python scripts/search.py "билеты" --no-vector          # только по словам
 .venv/bin/python scripts/export_chat.py --peer 123456789          # диалог в md
 ```
+
+Поиск всегда идёт и по смыслу, и по словам. Если Ollama не запущена или векторы не
+посчитаны, он остановится с кодом 3 и напишет, чего не хватает. По одним словам он ищет
+только с `--no-vector`.
+
+Если архив разбирает Claude Code, за этим следит хук из `.claude/settings.json`: искать
+по словам прямо в базе он не даст, пока не было обычного поиска. Хук включается, когда
+вы открываете папку в Claude Code и подтверждаете, что доверяете ей.
 
 Анализ фотографий, пересортировка выдачи и замер качества — в [README](../README.md).
 
